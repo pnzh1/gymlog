@@ -271,6 +271,56 @@
   }
   .ex-last b { color: var(--ink-2); font-weight: 700; }
   .ex-last.none { color: var(--faint); font-style: italic; }
+  .ex-repeat-btn {
+    display: inline-block;
+    background: var(--brand-soft);
+    color: var(--brand-darker);
+    border: 1px solid var(--brand-tint);
+    border-radius: 999px;
+    padding: 3px 9px;
+    margin-left: 6px;
+    font-size: 10px;
+    font-weight: 800;
+    cursor: pointer;
+    font-family: var(--font);
+    letter-spacing: 0.02em;
+    vertical-align: middle;
+    line-height: 1.3;
+  }
+  .ex-repeat-btn:active { transform: scale(0.94); background: var(--brand); color: white; }
+  .repeat-banner {
+    background: linear-gradient(135deg, var(--brand-soft) 0%, #ffe0d4 100%);
+    border: 1px solid var(--brand-tint);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .repeat-banner .rb-text {
+    font-size: 12px;
+    color: var(--brand-darker);
+    font-weight: 600;
+    line-height: 1.4;
+  }
+  .repeat-banner .rb-text b { font-weight: 800; }
+  .repeat-banner button {
+    background: var(--brand);
+    color: white;
+    border: none;
+    border-radius: 999px;
+    padding: 8px 14px;
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    font-family: var(--font);
+    white-space: nowrap;
+    flex-shrink: 0;
+    letter-spacing: 0.01em;
+  }
+  .repeat-banner button:active { transform: scale(0.96); }
 
   .sets {
     padding: 4px 0 6px;
@@ -1738,6 +1788,27 @@ function renderTrain() {
   const customizedBadge = wo.customized
     ? `<span class="meta-pill" style="background:var(--amber-soft);color:var(--amber-darker);border-color:#fcd34d;">✎ Customized</span>` : '';
 
+  // session-wide "repeat last" banner — shows when at least one exercise has prior data AND current day has no data yet
+  const exercisesWithLast = wo.exercises.filter(ex => lastSessionFor(ex.id, viewDateTrain));
+  const sessHasData = (() => {
+    const s = store.sessions[viewDateTrain];
+    if (!s) return false;
+    for (const ex of wo.exercises) {
+      const sets = s.exercises?.[ex.id]?.sets || [];
+      if (sets.some(set => set.weight || set.reps)) return true;
+    }
+    return false;
+  })();
+  const repeatBanner = (exercisesWithLast.length && !sessHasData)
+    ? `<div class="repeat-banner">
+        <div class="rb-text">
+          ↻ Last <b>${wo.name}</b> day was ${fmtDate(exercisesWithLast[0] && lastSessionFor(exercisesWithLast[0].id, viewDateTrain).date)}.<br>
+          One tap to copy those weights &amp; reps in.
+        </div>
+        <button id="repeatAllBtn">Use last session</button>
+       </div>`
+    : '';
+
   let html = `
     <div class="session-meta">
       <span class="meta-pill ${(wo.method||'volume').toLowerCase()}">${wo.method || 'Custom'} method</span>
@@ -1745,6 +1816,7 @@ function renderTrain() {
       <span class="meta-pill" id="setsPill">${countDone(wo)} / ${countTotal(wo)} sets</span>
       ${customizedBadge}
     </div>
+    ${repeatBanner}
     <div class="warmup-card">
       <div class="label">Warm-up · ~5 min</div>
       <b>3 min</b> easy treadmill or bike, then on the first compound only: 50% × 8, 70% × 5, 85% × 3 before working sets.
@@ -1817,7 +1889,8 @@ function renderExerciseCard(ex, idx) {
       .filter(s => s.weight || s.reps)
       .map(s => `${s.weight || '?'}×${s.reps || '?'}`)
       .join(', ');
-    lastText = `Last <b>${fmtDate(last.date)}</b> — ${summary}`;
+    lastText = `Last <b>${fmtDate(last.date)}</b> — ${summary}
+      <button class="ex-repeat-btn" data-repeat="${ex.id}" title="Copy last session's values into today">↻ Use these</button>`;
   } else {
     lastText = 'No history yet — set your baseline today.';
   }
@@ -2009,6 +2082,20 @@ function attachTrainHandlers() {
       openExerciseMenu(parseInt(btn.dataset.exMenu));
     });
   });
+
+  $trainContent.querySelectorAll('[data-repeat]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (fillFromLast(btn.dataset.repeat)) {
+        saveStore();
+        renderTrain();
+        if (navigator.vibrate) navigator.vibrate(12);
+      }
+    });
+  });
+
+  const repeatAllBtn = document.getElementById('repeatAllBtn');
+  if (repeatAllBtn) repeatAllBtn.addEventListener('click', () => fillAllFromLast());
 
   const addExBtn = document.getElementById('addExerciseBtn');
   if (addExBtn) addExBtn.addEventListener('click', () => openExercisePicker('add'));
@@ -2219,6 +2306,39 @@ function moveExercise(idx, dir) {
   touchPlan(dow);
   saveStore();
   renderTrain();
+}
+
+/* ====== CARRY-FORWARD FROM LAST SESSION ====== */
+function fillFromLast(exId, opts) {
+  const last = lastSessionFor(exId, viewDateTrain);
+  if (!last) return false;
+  ensureSess();
+  const s = store.sessions[viewDateTrain];
+  if (!s.exercises[exId]) s.exercises[exId] = { sets: [], notes: '' };
+  const cur = s.exercises[exId].sets;
+  const hasData = cur.some(set => set.weight || set.reps);
+  if (hasData && !opts?.silent) {
+    if (!confirm("This exercise already has values. Overwrite with last session's numbers?")) return false;
+  }
+  s.exercises[exId].sets = last.sets.map(set => ({
+    weight: set.weight ? String(set.weight) : '',
+    reps: set.reps ? String(set.reps) : ''
+  }));
+  touchDate('sessions', viewDateTrain);
+  return true;
+}
+
+function fillAllFromLast() {
+  const dow = dowOf(viewDateTrain);
+  const wo = planFor(dow);
+  let filled = 0;
+  for (const ex of wo.exercises) {
+    if (fillFromLast(ex.id, { silent: true })) filled++;
+  }
+  saveStore();
+  renderTrain();
+  if (navigator.vibrate) navigator.vibrate([20, 40, 20]);
+  if (filled === 0) alert("No prior session found to copy from.");
 }
 
 function ensureSess() {
